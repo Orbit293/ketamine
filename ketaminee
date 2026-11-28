@@ -1,0 +1,945 @@
+--[[
+    ketamine (private)
+    Tabs: Aiming | Visuals | Config | Playerlist
+]]
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local TweenService      = game:GetService("TweenService")
+local HttpService       = game:GetService("HttpService")
+local CoreGui           = game:GetService("CoreGui")
+local Camera            = workspace.CurrentCamera
+local LocalPlayer       = Players.LocalPlayer
+
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Essluau/EssnceLibrary/refs/heads/main/MobileBuild.lua"))()
+
+-- ============================================================
+--  CONFIG STATE
+-- ============================================================
+local Config = {
+    -- Aiming
+    Camlock          = false,
+    Smoothing        = "0.15",
+    Prediction       = "0.12",
+    Aimpart          = "Head",
+    ShowLockButton   = false,
+    LockButtonLocked = false,   -- when true the floating button cannot be dragged
+    SpawnLockTool    = false,
+
+    -- Visuals / ESP
+    MasterESP        = false,
+    SkeletonESP      = false,
+    HeadDotESP       = false,
+    TracerESP        = false,
+    BoxESP           = false,
+
+    -- FOV
+    FOVEnabled       = false,
+    FOVSize          = "120",
+    DottedFOV        = false,
+    MovingFOV        = false,
+    RGBFOV           = false,
+    FOVColor         = "Purple",
+    PulseFOV         = false,
+}
+
+local ColorMap = {
+    Red    = Color3.fromRGB(255, 60, 60),
+    Purple = Color3.fromRGB(180, 0, 255),
+    Green  = Color3.fromRGB(60, 255, 100),
+    Blue   = Color3.fromRGB(60, 140, 255),
+    Yellow = Color3.fromRGB(255, 220, 50),
+    White  = Color3.fromRGB(240, 240, 240),
+    Black  = Color3.fromRGB(20, 20, 20),
+}
+
+-- ============================================================
+--  UTILS
+-- ============================================================
+local function safeNumber(str, fallback)
+    local n = tonumber(str)
+    return (n and n >= 0) and n or fallback
+end
+
+local function getAimPart(character)
+    if not character then return nil end
+    local partName = Config.Aimpart
+    if partName == "UpperTorso" then
+        return character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso")
+    elseif partName == "LowerTorso" then
+        return character:FindFirstChild("LowerTorso") or character:FindFirstChild("Torso")
+    else
+        return character:FindFirstChild("Head")
+    end
+end
+
+local function isAlive(plr)
+    local char = plr.Character
+    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+    return hum and hum.Health > 0
+end
+
+-- ============================================================
+--  FOV CIRCLE (Drawing preferred, ScreenGui fallback)
+-- ============================================================
+local FOV = {
+    Circle   = nil,
+    Angle    = 0,
+    PulseT   = 0,
+    UseDrawing = false,
+}
+
+local function createFOV()
+    if Drawing and Drawing.new then
+        FOV.UseDrawing = true
+        FOV.Circle = Drawing.new("Circle")
+        FOV.Circle.Thickness = 1.5
+        FOV.Circle.NumSides  = 64
+        FOV.Circle.Radius    = 120
+        FOV.Circle.Filled    = false
+        FOV.Circle.Visible   = false
+        FOV.Circle.Color     = ColorMap.Purple
+        FOV.Circle.Transparency = 1
+    else
+        -- simple ScreenGui ring fallback
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "KetamineFOV"
+        sg.IgnoreGuiInset = true
+        sg.ResetOnSpawn = false
+        pcall(function() sg.Parent = (gethui and gethui()) or CoreGui end)
+        if not sg.Parent then sg.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+        local ring = Instance.new("Frame")
+        ring.Name = "Ring"
+        ring.AnchorPoint = Vector2.new(0.5, 0.5)
+        ring.BackgroundTransparency = 1
+        ring.BorderSizePixel = 0
+        ring.Visible = false
+        ring.Parent = sg
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Thickness = 1.5
+        stroke.Color = ColorMap.Purple
+        stroke.Parent = ring
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(1, 0)
+        corner.Parent = ring
+
+        FOV.Circle = ring
+        FOV.Stroke = stroke
+        FOV.SG = sg
+    end
+end
+createFOV()
+
+local function updateFOVVisual()
+    local size = safeNumber(Config.FOVSize, 120)
+    local col  = ColorMap[Config.FOVColor] or ColorMap.Purple
+
+    if Config.RGBFOV then
+        local h = (tick() % 5) / 5
+        col = Color3.fromHSV(h, 1, 1)
+    end
+
+    if Config.PulseFOV then
+        FOV.PulseT = FOV.PulseT + 0.04
+        size = size + math.sin(FOV.PulseT) * (size * 0.12)
+    end
+
+    if FOV.UseDrawing then
+        local c = FOV.Circle
+        c.Visible = Config.FOVEnabled
+        c.Radius  = size
+        c.Color   = col
+        c.Position = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+        if Config.DottedFOV then
+            c.NumSides = 24
+            c.Thickness = 2
+        else
+            c.NumSides = 64
+            c.Thickness = 1.5
+        end
+
+        if Config.MovingFOV and Config.DottedFOV then
+            FOV.Angle = FOV.Angle + 0.035
+        end
+    else
+        local r = FOV.Circle
+        r.Visible = Config.FOVEnabled
+        r.Size = UDim2.fromOffset(size * 2, size * 2)
+        r.Position = UDim2.fromScale(0.5, 0.5)
+        if FOV.Stroke then
+            FOV.Stroke.Color = col
+            FOV.Stroke.Thickness = Config.DottedFOV and 2.5 or 1.5
+        end
+    end
+end
+
+-- ============================================================
+--  TARGET FINDER (nearest inside FOV)
+-- ============================================================
+local function getClosestInFOV()
+    local fovRadius = safeNumber(Config.FOVSize, 120)
+    local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    local closest, closestDist = nil, fovRadius
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and isAlive(plr) then
+            local part = getAimPart(plr.Character)
+            if part then
+                local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+                if onScreen then
+                    local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                    if dist < closestDist then
+                        closestDist = dist
+                        closest = plr
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+-- ============================================================
+--  CAMLOCK + LOCK-ON LOGIC
+-- ============================================================
+local CurrentTarget = nil
+local LockActive    = false   -- true while button/tool is holding a target
+
+local function startLock()
+    local target = getClosestInFOV()
+    if target then
+        CurrentTarget = target
+        LockActive = true
+    end
+end
+
+local function stopLock()
+    CurrentTarget = nil
+    LockActive = false
+end
+
+RunService.RenderStepped:Connect(function()
+    -- FOV visual
+    updateFOVVisual()
+
+    -- Camlock / active lock
+    if (Config.Camlock or LockActive) and CurrentTarget and isAlive(CurrentTarget) then
+        local part = getAimPart(CurrentTarget.Character)
+        if part then
+            local pred = safeNumber(Config.Prediction, 0.12)
+            local smooth = safeNumber(Config.Smoothing, 0.15)
+
+            local velocity = Vector3.zero
+            local root = CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
+            if root then
+                velocity = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
+            end
+
+            local predictedPos = part.Position + velocity * pred
+            local cf = CFrame.new(Camera.CFrame.Position, predictedPos)
+            Camera.CFrame = Camera.CFrame:Lerp(cf, math.clamp(1 - smooth, 0.05, 1))
+        end
+    elseif Config.Camlock and not LockActive then
+        -- pure camlock always tracks closest in FOV
+        local t = getClosestInFOV()
+        if t then
+            CurrentTarget = t
+            local part = getAimPart(t.Character)
+            if part then
+                local pred = safeNumber(Config.Prediction, 0.12)
+                local smooth = safeNumber(Config.Smoothing, 0.15)
+                local velocity = Vector3.zero
+                local root = t.Character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    velocity = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
+                end
+                local predictedPos = part.Position + velocity * pred
+                local cf = CFrame.new(Camera.CFrame.Position, predictedPos)
+                Camera.CFrame = Camera.CFrame:Lerp(cf, math.clamp(1 - smooth, 0.05, 1))
+            end
+        end
+    end
+end)
+
+-- ============================================================
+--  FLOATING LOCK-ON BUTTON
+-- ============================================================
+local LockBtnGui, LockBtn, LockBtnStroke
+
+local function createLockButton()
+    if LockBtnGui then return end
+
+    LockBtnGui = Instance.new("ScreenGui")
+    LockBtnGui.Name = "KetamineLockBtn"
+    LockBtnGui.ResetOnSpawn = false
+    LockBtnGui.DisplayOrder = 999998
+    pcall(function() LockBtnGui.Parent = (gethui and gethui()) or CoreGui end)
+    if not LockBtnGui.Parent then LockBtnGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+    LockBtn = Instance.new("TextButton")
+    LockBtn.Name = "LockButton"
+    LockBtn.Size = UDim2.fromOffset(70, 70)
+    LockBtn.Position = UDim2.new(0.85, 0, 0.7, 0)
+    LockBtn.AnchorPoint = Vector2.new(0.5, 0.5)
+    LockBtn.BackgroundColor3 = Color3.fromRGB(30, 12, 40)
+    LockBtn.Text = "LOCK"
+    LockBtn.TextColor3 = Color3.fromRGB(220, 180, 255)
+    LockBtn.Font = Enum.Font.GothamBold
+    LockBtn.TextSize = 14
+    LockBtn.AutoButtonColor = false
+    LockBtn.Parent = LockBtnGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = LockBtn
+
+    LockBtnStroke = Instance.new("UIStroke")
+    LockBtnStroke.Color = Color3.fromRGB(180, 0, 255)
+    LockBtnStroke.Thickness = 1.6
+    LockBtnStroke.Parent = LockBtn
+
+    -- drag
+    local dragging, dragStart, startPos
+    LockBtn.InputBegan:Connect(function(input)
+        if Config.LockButtonLocked then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = LockBtn.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            LockBtn.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    -- click = toggle lock
+    LockBtn.MouseButton1Click:Connect(function()
+        if LockActive then
+            stopLock()
+            LockBtn.Text = "LOCK"
+            LockBtnStroke.Color = Color3.fromRGB(180, 0, 255)
+        else
+            startLock()
+            if LockActive then
+                LockBtn.Text = "ON"
+                LockBtnStroke.Color = Color3.fromRGB(100, 255, 140)
+            end
+        end
+    end)
+end
+
+local function setLockButtonVisible(state)
+    if state then
+        createLockButton()
+        LockBtnGui.Enabled = true
+    else
+        if LockBtnGui then
+            LockBtnGui.Enabled = false
+        end
+        stopLock()
+    end
+end
+
+-- ============================================================
+--  LOCK-ON TOOL
+-- ============================================================
+local LockTool = nil
+
+local function createLockTool()
+    if LockTool then return end
+    LockTool = Instance.new("Tool")
+    LockTool.Name = "LockOn"
+    LockTool.RequiresHandle = false
+    LockTool.CanBeDropped = false
+
+    LockTool.Activated:Connect(function()
+        if LockActive then
+            stopLock()
+        else
+            startLock()
+        end
+    end)
+
+    local function give()
+        local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if bp and not bp:FindFirstChild("LockOn") then
+            LockTool.Parent = bp
+        end
+    end
+
+    give()
+    LocalPlayer.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        if Config.SpawnLockTool then give() end
+    end)
+end
+
+local function removeLockTool()
+    if LockTool then
+        LockTool:Destroy()
+        LockTool = nil
+    end
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if bp then
+        local t = bp:FindFirstChild("LockOn")
+        if t then t:Destroy() end
+    end
+    local char = LocalPlayer.Character
+    if char then
+        local t = char:FindFirstChild("LockOn")
+        if t then t:Destroy() end
+    end
+    stopLock()
+end
+
+-- ============================================================
+--  ESP SYSTEM (Box / HeadDot / Tracer / Skeleton – basic)
+-- ============================================================
+local EspFolder = Instance.new("ScreenGui")
+EspFolder.Name = "KetamineESP"
+EspFolder.ResetOnSpawn = false
+EspFolder.DisplayOrder = 999990
+pcall(function() EspFolder.Parent = (gethui and gethui()) or CoreGui end)
+if not EspFolder.Parent then EspFolder.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+local EspObjects = {} -- [player] = { box, head, tracer ... }
+
+local function clearESP(plr)
+    if EspObjects[plr] then
+        for _, obj in pairs(EspObjects[plr]) do
+            if typeof(obj) == "Instance" then obj:Destroy()
+            elseif obj.Remove then obj:Remove() end
+        end
+        EspObjects[plr] = nil
+    end
+end
+
+local function createESPFor(plr)
+    if plr == LocalPlayer or EspObjects[plr] then return end
+    local data = {}
+
+    -- Box
+    local box = Instance.new("Frame")
+    box.Name = "Box"
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    box.Parent = EspFolder
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 1.2
+    stroke.Color = Color3.fromRGB(180, 0, 255)
+    stroke.Parent = box
+    data.Box = box
+    data.BoxStroke = stroke
+
+    -- HeadDot
+    local dot = Instance.new("Frame")
+    dot.Name = "HeadDot"
+    dot.Size = UDim2.fromOffset(6, 6)
+    dot.AnchorPoint = Vector2.new(0.5, 0.5)
+    dot.BackgroundColor3 = Color3.fromRGB(180, 0, 255)
+    dot.BorderSizePixel = 0
+    dot.Visible = false
+    dot.Parent = EspFolder
+    local dc = Instance.new("UICorner")
+    dc.CornerRadius = UDim.new(1, 0)
+    dc.Parent = dot
+    data.HeadDot = dot
+
+    -- Tracer (simple line from bottom center to feet)
+    local tracer = Instance.new("Frame")
+    tracer.Name = "Tracer"
+    tracer.AnchorPoint = Vector2.new(0.5, 1)
+    tracer.BackgroundColor3 = Color3.fromRGB(180, 0, 255)
+    tracer.BorderSizePixel = 0
+    tracer.Visible = false
+    tracer.Parent = EspFolder
+    data.Tracer = tracer
+
+    EspObjects[plr] = data
+end
+
+Players.PlayerAdded:Connect(createESPFor)
+Players.PlayerRemoving:Connect(clearESP)
+for _, p in ipairs(Players:GetPlayers()) do createESPFor(p) end
+
+RunService.RenderStepped:Connect(function()
+    if not Config.MasterESP then
+        for _, data in pairs(EspObjects) do
+            if data.Box then data.Box.Visible = false end
+            if data.HeadDot then data.HeadDot.Visible = false end
+            if data.Tracer then data.Tracer.Visible = false end
+        end
+        return
+    end
+
+    local vp = Camera.ViewportSize
+    for plr, data in pairs(EspObjects) do
+        if not isAlive(plr) then
+            data.Box.Visible = false
+            data.HeadDot.Visible = false
+            data.Tracer.Visible = false
+            continue
+        end
+
+        local char = plr.Character
+        local hrp  = char:FindFirstChild("HumanoidRootPart")
+        local head = char:FindFirstChild("Head")
+        if not hrp then continue end
+
+        local rootPos, onScreen = Camera:WorldToViewportPoint(hrp.Position)
+        if not onScreen then
+            data.Box.Visible = false
+            data.HeadDot.Visible = false
+            data.Tracer.Visible = false
+            continue
+        end
+
+        -- Box
+        if Config.BoxESP then
+            local top = Camera:WorldToViewportPoint(hrp.Position + Vector3.new(0, 2.6, 0))
+            local bot = Camera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.1, 0))
+            local h = math.abs(top.Y - bot.Y)
+            local w = h * 0.65
+            data.Box.Size = UDim2.fromOffset(w, h)
+            data.Box.Position = UDim2.fromOffset(rootPos.X - w/2, top.Y)
+            data.Box.Visible = true
+        else
+            data.Box.Visible = false
+        end
+
+        -- HeadDot
+        if Config.HeadDotESP and head then
+            local hp, on = Camera:WorldToViewportPoint(head.Position)
+            if on then
+                data.HeadDot.Position = UDim2.fromOffset(hp.X, hp.Y)
+                data.HeadDot.Visible = true
+            else
+                data.HeadDot.Visible = false
+            end
+        else
+            data.HeadDot.Visible = false
+        end
+
+        -- Tracer
+        if Config.TracerESP then
+            local feet = Camera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3, 0))
+            local from = Vector2.new(vp.X / 2, vp.Y)
+            local to   = Vector2.new(feet.X, feet.Y)
+            local dist = (to - from).Magnitude
+            local mid  = from:Lerp(to, 0.5)
+            local angle = math.atan2(to.Y - from.Y, to.X - from.X)
+
+            data.Tracer.Size = UDim2.fromOffset(dist, 1.4)
+            data.Tracer.Position = UDim2.fromOffset(mid.X, mid.Y)
+            data.Tracer.Rotation = math.deg(angle)
+            data.Tracer.Visible = true
+        else
+            data.Tracer.Visible = false
+        end
+    end
+end)
+
+-- ============================================================
+--  CONFIG SAVE / LOAD (workspace folder)
+-- ============================================================
+local CONFIG_FOLDER = "ketamine_configs"
+
+local function ensureFolder()
+    if isfolder and not isfolder(CONFIG_FOLDER) then
+        pcall(makefolder, CONFIG_FOLDER)
+    end
+end
+
+local function listConfigs()
+    ensureFolder()
+    local list = {}
+    if listfiles then
+        local ok, files = pcall(listfiles, CONFIG_FOLDER)
+        if ok and files then
+            for _, f in ipairs(files) do
+                local name = f:match("([^/\\]+)%.json$") or f:match("([^/\\]+)$")
+                if name then table.insert(list, name) end
+            end
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+local function saveConfig(name)
+    if not name or name == "" then return false, "empty name" end
+    ensureFolder()
+    local path = CONFIG_FOLDER .. "/" .. name .. ".json"
+    local ok, err = pcall(function()
+        writefile(path, HttpService:JSONEncode(Config))
+    end)
+    return ok, err
+end
+
+local function loadConfig(name)
+    if not name or name == "" then return false end
+    local path = CONFIG_FOLDER .. "/" .. name .. ".json"
+    if not isfile or not isfile(path) then return false end
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(readfile(path))
+    end)
+    if ok and typeof(data) == "table" then
+        for k, v in pairs(data) do
+            if Config[k] ~= nil then Config[k] = v end
+        end
+        -- apply visual side-effects
+        setLockButtonVisible(Config.ShowLockButton)
+        if Config.SpawnLockTool then createLockTool() else removeLockTool() end
+        return true
+    end
+    return false
+end
+
+local function deleteConfig(name)
+    if not name or name == "" then return false end
+    local path = CONFIG_FOLDER .. "/" .. name .. ".json"
+    if isfile and isfile(path) and delfile then
+        pcall(delfile, path)
+        return true
+    end
+    return false
+end
+
+-- ============================================================
+--  WINDOW
+-- ============================================================
+local Window = Library:CreateWindow({
+    Name = "ketamine (private)",
+    Accent = Color3.fromHex("#B400FF"),
+    ConfigFolder = "KetaminePrivate_Configs"
+})
+
+-- size it down a little
+do
+    local main = Window.MainFrame
+    main.Size = UDim2.new(0, 640, 0, 540)
+    for _, child in ipairs(main:GetChildren()) do
+        if child:IsA("Frame") and child.BackgroundTransparency == 1 and child.Position.Y.Offset >= 100 then
+            child.Size = UDim2.new(1, -28, 0, 410)
+            break
+        end
+    end
+    local uiScale = main:FindFirstChildOfClass("UIScale")
+    if uiScale then
+        uiScale.Scale = 0.90
+        uiScale:GetPropertyChangedSignal("Scale"):Connect(function()
+            if uiScale.Scale > 0.95 then uiScale.Scale = 0.90 end
+        end)
+    end
+end
+
+-- ============================================================
+--  TAB 1 – AIMING
+-- ============================================================
+local AimTab = Window:CreateTab("Aiming")
+
+local AimSub = AimTab:CreateSubTab({
+    IconText = "◎",
+    ActiveSize = 22,
+    InactiveSize = 18
+})
+
+local AimCard = AimSub:CreateCard("Left", "Aiming", 380)
+
+AimCard:AddToggle({
+    Name = "Camlock",
+    Default = false,
+    Callback = function(state)
+        Config.Camlock = state
+        if not state and not LockActive then stopLock() end
+    end
+})
+
+AimCard:AddInput({
+    Name = "Smoothing",
+    Placeholder = "0.15",
+    Default = "0.15",
+    Callback = function(text)
+        Config.Smoothing = text
+    end
+})
+
+AimCard:AddInput({
+    Name = "Prediction",
+    Placeholder = "0.12",
+    Default = "0.12",
+    Callback = function(text)
+        Config.Prediction = text
+    end
+})
+
+AimCard:AddDropdown({
+    Name = "Aimpart",
+    Default = "Head",
+    Options = {"Head", "UpperTorso", "LowerTorso"},
+    ZIndex = 30,
+    Callback = function(sel)
+        Config.Aimpart = sel
+    end
+})
+
+AimCard:AddToggle({
+    Name = "Show Lock Button",
+    Default = false,
+    Callback = function(state)
+        Config.ShowLockButton = state
+        setLockButtonVisible(state)
+    end
+})
+
+AimCard:AddToggle({
+    Name = "Lock Button Position",
+    Default = false,
+    Callback = function(state)
+        Config.LockButtonLocked = state
+    end
+})
+
+AimCard:AddToggle({
+    Name = "Spawn Lock Tool",
+    Default = false,
+    Callback = function(state)
+        Config.SpawnLockTool = state
+        if state then createLockTool() else removeLockTool() end
+    end
+})
+
+-- ============================================================
+--  TAB 2 – VISUALS
+-- ============================================================
+local VisTab = Window:CreateTab("Visuals")
+
+local VisSub = VisTab:CreateSubTab({
+    IconText = "👁",
+    ActiveSize = 22,
+    InactiveSize = 18
+})
+
+-- ESP card
+local EspCard = VisSub:CreateCard("Left", "ESP", 300)
+
+EspCard:AddToggle({
+    Name = "Master ESP",
+    Default = false,
+    Callback = function(state) Config.MasterESP = state end
+})
+EspCard:AddToggle({
+    Name = "Skeleton ESP",
+    Default = false,
+    Callback = function(state) Config.SkeletonESP = state end
+})
+EspCard:AddToggle({
+    Name = "HeadDot ESP",
+    Default = false,
+    Callback = function(state) Config.HeadDotESP = state end
+})
+EspCard:AddToggle({
+    Name = "Tracer ESP",
+    Default = false,
+    Callback = function(state) Config.TracerESP = state end
+})
+EspCard:AddToggle({
+    Name = "Box ESP",
+    Default = false,
+    Callback = function(state) Config.BoxESP = state end
+})
+
+-- FOV card
+local FovCard = VisSub:CreateCard("Right", "FOV Settings", 360)
+
+FovCard:AddToggle({
+    Name = "FOV Toggle",
+    Default = false,
+    Callback = function(state) Config.FOVEnabled = state end
+})
+
+FovCard:AddInput({
+    Name = "FOV Size",
+    Placeholder = "120",
+    Default = "120",
+    Callback = function(text) Config.FOVSize = text end
+})
+
+FovCard:AddToggle({
+    Name = "Dotted FOV",
+    Default = false,
+    Callback = function(state) Config.DottedFOV = state end
+})
+
+FovCard:AddToggle({
+    Name = "Moving FOV",
+    Default = false,
+    Callback = function(state) Config.MovingFOV = state end
+})
+
+FovCard:AddToggle({
+    Name = "RGB FOV",
+    Default = false,
+    Callback = function(state) Config.RGBFOV = state end
+})
+
+FovCard:AddDropdown({
+    Name = "FOV Color",
+    Default = "Purple",
+    Options = {"Red", "Purple", "Green", "Blue", "Yellow", "White", "Black"},
+    ZIndex = 25,
+    Callback = function(sel) Config.FOVColor = sel end
+})
+
+FovCard:AddToggle({
+    Name = "Pulse FOV",
+    Default = false,
+    Callback = function(state) Config.PulseFOV = state end
+})
+
+-- ============================================================
+--  TAB 3 – CONFIG
+-- ============================================================
+local CfgTab = Window:CreateTab("Config")
+
+local CfgSub = CfgTab:CreateSubTab({
+    IconText = "⚙",
+    ActiveSize = 22,
+    InactiveSize = 18
+})
+
+local CfgCard = CfgSub:CreateCard("Left", "Configs", 340)
+
+local currentCfgName = "default"
+local cfgDropdown = nil
+
+CfgCard:AddInput({
+    Name = "Config Name",
+    Placeholder = "myconfig",
+    Default = "default",
+    Callback = function(text)
+        currentCfgName = text
+    end
+})
+
+CfgCard:AddButton({
+    Name = "Save Config",
+    Callback = function()
+        local ok = saveConfig(currentCfgName)
+        if ok then
+            print("[ketamine] saved:", currentCfgName)
+        else
+            print("[ketamine] save failed")
+        end
+    end
+})
+
+CfgCard:AddButton({
+    Name = "Overwrite Config",
+    Callback = function()
+        local ok = saveConfig(currentCfgName)
+        print(ok and ("[ketamine] overwritten: " .. currentCfgName) or "[ketamine] overwrite failed")
+    end
+})
+
+CfgCard:AddButton({
+    Name = "Delete Config",
+    Callback = function()
+        local ok = deleteConfig(currentCfgName)
+        print(ok and ("[ketamine] deleted: " .. currentCfgName) or "[ketamine] delete failed")
+    end
+})
+
+-- initial list
+local existing = listConfigs()
+if #existing == 0 then existing = {"default"} end
+
+cfgDropdown = CfgCard:AddDropdown({
+    Name = "Configs",
+    Default = existing[1] or "default",
+    Options = existing,
+    ZIndex = 20,
+    Callback = function(sel)
+        currentCfgName = sel
+        loadConfig(sel)
+        print("[ketamine] loaded:", sel)
+    end
+})
+
+-- ============================================================
+--  TAB 4 – PLAYERLIST
+-- ============================================================
+local PlrTab = Window:CreateTab("Playerlist")
+
+local PlrSub = PlrTab:CreateSubTab({
+    IconText = "☰",
+    ActiveSize = 22,
+    InactiveSize = 18
+})
+
+PlrSub:CreatePlayerList("Left", {
+    Title = "Players",
+    SizeY = 420,
+    TeamFilter = "All",
+    Elements = {
+        {
+            type = "toggle",
+            name = "Teleport",
+            default = false,
+            callback = function(plr, state)
+                if state and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+                    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        hrp.CFrame = plr.Character.HumanoidRootPart.CFrame + Vector3.new(0, 3, 0)
+                    end
+                end
+            end
+        },
+        {
+            type = "toggle",
+            name = "View",
+            default = false,
+            callback = function(plr, state)
+                if state and plr.Character then
+                    Camera.CameraSubject = plr.Character:FindFirstChildOfClass("Humanoid") or plr.Character
+                else
+                    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                    if hum then Camera.CameraSubject = hum end
+                end
+            end
+        },
+        {
+            type = "toggle",
+            name = "Target ESP",
+            default = false,
+            callback = function(plr, state)
+                if state then
+                    if EspObjects[plr] and EspObjects[plr].BoxStroke then
+                        EspObjects[plr].BoxStroke.Color = Color3.fromRGB(180, 0, 255)
+                        EspObjects[plr].Box.Visible = true
+                    end
+                end
+            end
+        }
+    }
+})
+
+print("[ketamine (private)] loaded")
