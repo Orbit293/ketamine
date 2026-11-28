@@ -1,7 +1,7 @@
 --[[
     ketamine (private)
     Tabs: Aiming | Visuals | Config | Playerlist
-    Full UI fallback – works with or without Drawing
+    Proper dotted + rotating FOV
 ]]
 
 local Players           = game:GetService("Players")
@@ -87,7 +87,7 @@ local function isAlive(plr)
 end
 
 -- ============================================================
---  VISUAL ROOT (always ScreenGui – works everywhere)
+--  VISUAL ROOT
 -- ============================================================
 local VisualGui = Instance.new("ScreenGui")
 VisualGui.Name = "KetamineVisuals"
@@ -101,37 +101,56 @@ if not VisualGui.Parent then
 end
 
 -- ============================================================
---  FOV (pure UI)
+--  FOV – solid ring + real dotted circle
 -- ============================================================
-local FOVFrame = Instance.new("Frame")
-FOVFrame.Name = "FOV"
-FOVFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-FOVFrame.Position = UDim2.fromScale(0.5, 0.5)
-FOVFrame.BackgroundTransparency = 1
-FOVFrame.BorderSizePixel = 0
-FOVFrame.Visible = false
-FOVFrame.Parent = VisualGui
+local FOVSolid = Instance.new("Frame")
+FOVSolid.Name = "FOVSolid"
+FOVSolid.AnchorPoint = Vector2.new(0.5, 0.5)
+FOVSolid.Position = UDim2.fromScale(0.5, 0.5)
+FOVSolid.BackgroundTransparency = 1
+FOVSolid.BorderSizePixel = 0
+FOVSolid.Visible = false
+FOVSolid.Parent = VisualGui
 
-local FOVStroke = Instance.new("UIStroke")
-FOVStroke.Thickness = 1.8
-FOVStroke.Color = getColor("Purple")
-FOVStroke.Parent = FOVFrame
+local FOVSolidStroke = Instance.new("UIStroke")
+FOVSolidStroke.Thickness = 1.8
+FOVSolidStroke.Color = getColor("Purple")
+FOVSolidStroke.Parent = FOVSolid
 
-local FOVCorner = Instance.new("UICorner")
-FOVCorner.CornerRadius = UDim.new(1, 0)
-FOVCorner.Parent = FOVFrame
+Instance.new("UICorner", FOVSolid).CornerRadius = UDim.new(1, 0)
+
+-- Dotted FOV container
+local FOVDotsFolder = Instance.new("Folder")
+FOVDotsFolder.Name = "FOVDots"
+FOVDotsFolder.Parent = VisualGui
+
+local DOT_COUNT = 24
+local FOVDots = {}
+for i = 1, DOT_COUNT do
+    local dot = Instance.new("Frame")
+    dot.Name = "Dot" .. i
+    dot.Size = UDim2.fromOffset(5, 5)
+    dot.AnchorPoint = Vector2.new(0.5, 0.5)
+    dot.BackgroundColor3 = getColor("Purple")
+    dot.BorderSizePixel = 0
+    dot.Visible = false
+    dot.Parent = FOVDotsFolder
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+    FOVDots[i] = dot
+end
 
 local FOVPulseT = 0
-local FOVAngle = 0
+local FOVAngle  = 0   -- used for rotation of the dots
 
 local function updateFOV()
     if not Config.FOVEnabled then
-        FOVFrame.Visible = false
+        FOVSolid.Visible = false
+        for _, d in ipairs(FOVDots) do d.Visible = false end
         return
     end
 
     local size = safeNumber(Config.FOVSize, 120)
-    local col = getColor(Config.FOVColor)
+    local col  = getColor(Config.FOVColor)
 
     if Config.RGBFOV then
         col = Color3.fromHSV((tick() % 4) / 4, 1, 1)
@@ -139,22 +158,41 @@ local function updateFOV()
 
     if Config.PulseFOV then
         FOVPulseT = FOVPulseT + 0.05
-        size = size + math.sin(FOVPulseT) * (size * 0.13)
+        size = size + math.sin(FOVPulseT) * (size * 0.12)
     end
 
+    -- Moving FOV = rotate the dots
     if Config.MovingFOV and Config.DottedFOV then
-        FOVAngle = FOVAngle + 0.04
-        size = size + math.sin(FOVAngle) * 4
+        FOVAngle = FOVAngle + 0.025   -- rotation speed
     end
 
-    FOVFrame.Size = UDim2.fromOffset(size * 2, size * 2)
-    FOVFrame.Visible = true
-    FOVStroke.Color = col
-    FOVStroke.Thickness = Config.DottedFOV and 2.6 or 1.8
+    if Config.DottedFOV then
+        -- hide solid ring, show dots
+        FOVSolid.Visible = false
+
+        local cx = Camera.ViewportSize.X / 2
+        local cy = Camera.ViewportSize.Y / 2
+
+        for i, dot in ipairs(FOVDots) do
+            local angle = (i / DOT_COUNT) * math.pi * 2 + FOVAngle
+            local x = cx + math.cos(angle) * size
+            local y = cy + math.sin(angle) * size
+            dot.Position = UDim2.fromOffset(x, y)
+            dot.BackgroundColor3 = col
+            dot.Visible = true
+        end
+    else
+        -- solid ring
+        for _, d in ipairs(FOVDots) do d.Visible = false end
+        FOVSolid.Size = UDim2.fromOffset(size * 2, size * 2)
+        FOVSolid.Visible = true
+        FOVSolidStroke.Color = col
+        FOVSolidStroke.Thickness = 1.8
+    end
 end
 
 -- ============================================================
---  ESP (pure UI)
+--  ESP
 -- ============================================================
 local EspObjects = {}
 
@@ -199,9 +237,7 @@ local function createPlayerESP(plr)
     head.BorderSizePixel = 0
     head.Visible = false
     head.Parent = VisualGui
-    local hc = Instance.new("UICorner")
-    hc.CornerRadius = UDim.new(1, 0)
-    hc.Parent = head
+    Instance.new("UICorner", head).CornerRadius = UDim.new(1, 0)
     data.Head = head
 
     local tracer = Instance.new("Frame")
@@ -643,4 +679,92 @@ do
     if uiScale then
         uiScale.Scale = 0.90
         uiScale:GetPropertyChangedSignal("Scale"):Connect(function()
-            if uiScale.Scale >
+            if uiScale.Scale > 0.95 then uiScale.Scale = 0.90 end
+        end)
+    end
+end
+
+-- AIMING
+local AimTab = Window:CreateTab("Aiming")
+local AimSub = AimTab:CreateSubTab({ IconText = "◎", ActiveSize = 22, InactiveSize = 18 })
+local AimCard = AimSub:CreateCard("Left", "Aiming", 380)
+
+AimCard:AddToggle({ Name = "Camlock", Default = false, Callback = function(s) Config.Camlock = s if not s and not LockActive then stopLock() end end })
+AimCard:AddInput({ Name = "Smoothing", Placeholder = "0.15", Default = "0.15", Callback = function(t) Config.Smoothing = t end })
+AimCard:AddInput({ Name = "Prediction", Placeholder = "0.12", Default = "0.12", Callback = function(t) Config.Prediction = t end })
+AimCard:AddDropdown({ Name = "Aimpart", Default = "Head", Options = {"Head","UpperTorso","LowerTorso"}, ZIndex = 30, Callback = function(s) Config.Aimpart = s end })
+AimCard:AddToggle({ Name = "Show Lock Button", Default = false, Callback = function(s) Config.ShowLockButton = s setLockButtonVisible(s) end })
+AimCard:AddToggle({ Name = "Lock Button Position", Default = false, Callback = function(s) Config.LockButtonLocked = s end })
+AimCard:AddToggle({ Name = "Spawn Lock Tool", Default = false, Callback = function(s) Config.SpawnLockTool = s if s then createLockTool() else removeLockTool() end end })
+
+-- VISUALS
+local VisTab = Window:CreateTab("Visuals")
+local VisSub = VisTab:CreateSubTab({ IconText = "👁", ActiveSize = 22, InactiveSize = 18 })
+
+local EspCard = VisSub:CreateCard("Left", "ESP", 420)
+EspCard:AddToggle({ Name = "Master ESP", Default = false, Callback = function(s) Config.MasterESP = s end })
+EspCard:AddToggle({ Name = "Skeleton ESP", Default = false, Callback = function(s) Config.SkeletonESP = s end })
+EspCard:AddToggle({ Name = "HeadDot ESP", Default = false, Callback = function(s) Config.HeadDotESP = s end })
+EspCard:AddToggle({ Name = "Tracer ESP", Default = false, Callback = function(s) Config.TracerESP = s end })
+EspCard:AddToggle({ Name = "Box ESP", Default = false, Callback = function(s) Config.BoxESP = s end })
+EspCard:AddDropdown({ Name = "Box Color", Default = "Purple", Options = ColorOptions, ZIndex = 28, Callback = function(s) Config.BoxColor = s end })
+EspCard:AddDropdown({ Name = "HeadDot Color", Default = "Purple", Options = ColorOptions, ZIndex = 27, Callback = function(s) Config.HeadDotColor = s end })
+EspCard:AddDropdown({ Name = "Tracer Color", Default = "Purple", Options = ColorOptions, ZIndex = 26, Callback = function(s) Config.TracerColor = s end })
+EspCard:AddDropdown({ Name = "Skeleton Color", Default = "Purple", Options = ColorOptions, ZIndex = 25, Callback = function(s) Config.SkeletonColor = s end })
+
+local FovCard = VisSub:CreateCard("Right", "FOV Settings", 380)
+FovCard:AddToggle({ Name = "FOV Toggle", Default = false, Callback = function(s) Config.FOVEnabled = s end })
+FovCard:AddInput({ Name = "FOV Size", Placeholder = "120", Default = "120", Callback = function(t) Config.FOVSize = t end })
+FovCard:AddToggle({ Name = "Dotted FOV", Default = false, Callback = function(s) Config.DottedFOV = s end })
+FovCard:AddToggle({ Name = "Moving FOV", Default = false, Callback = function(s) Config.MovingFOV = s end })
+FovCard:AddToggle({ Name = "RGB FOV", Default = false, Callback = function(s) Config.RGBFOV = s end })
+FovCard:AddDropdown({ Name = "FOV Color", Default = "Purple", Options = ColorOptions, ZIndex = 24, Callback = function(s) Config.FOVColor = s end })
+FovCard:AddToggle({ Name = "Pulse FOV", Default = false, Callback = function(s) Config.PulseFOV = s end })
+
+-- CONFIG
+local CfgTab = Window:CreateTab("Config")
+local CfgSub = CfgTab:CreateSubTab({ IconText = "⚙", ActiveSize = 22, InactiveSize = 18 })
+local CfgCard = CfgSub:CreateCard("Left", "Configs", 340)
+local currentCfgName = "default"
+
+CfgCard:AddInput({ Name = "Config Name", Placeholder = "myconfig", Default = "default", Callback = function(t) currentCfgName = t end })
+CfgCard:AddButton({ Name = "Save Config", Callback = function() print(saveConfig(currentCfgName) and "[ketamine] saved" or "[ketamine] save failed") end })
+CfgCard:AddButton({ Name = "Overwrite Config", Callback = function() print(saveConfig(currentCfgName) and "[ketamine] overwritten" or "[ketamine] fail") end })
+CfgCard:AddButton({ Name = "Delete Config", Callback = function() print(deleteConfig(currentCfgName) and "[ketamine] deleted" or "[ketamine] fail") end })
+
+local existing = listConfigs()
+if #existing == 0 then existing = {"default"} end
+CfgCard:AddDropdown({
+    Name = "Configs", Default = existing[1] or "default", Options = existing, ZIndex = 20,
+    Callback = function(s) currentCfgName = s loadConfig(s) print("[ketamine] loaded", s) end
+})
+
+-- PLAYERLIST
+local PlrTab = Window:CreateTab("Playerlist")
+local PlrSub = PlrTab:CreateSubTab({ IconText = "☰", ActiveSize = 22, InactiveSize = 18 })
+PlrSub:CreatePlayerList("Left", {
+    Title = "Players", SizeY = 420, TeamFilter = "All",
+    Elements = {
+        { type = "toggle", name = "Teleport", default = false, callback = function(plr, state)
+            if state and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+                local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if hrp then hrp.CFrame = plr.Character.HumanoidRootPart.CFrame + Vector3.new(0, 3, 0) end
+            end
+        end },
+        { type = "toggle", name = "View", default = false, callback = function(plr, state)
+            if state and plr.Character then
+                Camera.CameraSubject = plr.Character:FindFirstChildOfClass("Humanoid") or plr.Character
+            else
+                local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                if hum then Camera.CameraSubject = hum end
+            end
+        end },
+        { type = "toggle", name = "Target ESP", default = false, callback = function(plr, state)
+            if state and EspObjects[plr] and EspObjects[plr].BoxStroke then
+                EspObjects[plr].BoxStroke.Color = getColor("Purple")
+            end
+        end },
+    }
+})
+
+print("[ketamine (private)] loaded")
