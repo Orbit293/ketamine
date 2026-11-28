@@ -1,6 +1,7 @@
 --[[
     ketamine (private)
     Tabs: Aiming | Visuals | Config | Playerlist
+    Fixed: FOV, Skeleton ESP, Box positioning, Color dropdowns
 ]]
 
 local Players           = game:GetService("Players")
@@ -24,7 +25,7 @@ local Config = {
     Prediction       = "0.12",
     Aimpart          = "Head",
     ShowLockButton   = false,
-    LockButtonLocked = false,   -- when true the floating button cannot be dragged
+    LockButtonLocked = false,
     SpawnLockTool    = false,
 
     -- Visuals / ESP
@@ -33,6 +34,12 @@ local Config = {
     HeadDotESP       = false,
     TracerESP        = false,
     BoxESP           = false,
+
+    -- Colors
+    BoxColor         = "Purple",
+    HeadDotColor     = "Purple",
+    TracerColor      = "Purple",
+    SkeletonColor    = "Purple",
 
     -- FOV
     FOVEnabled       = false,
@@ -52,7 +59,12 @@ local ColorMap = {
     Yellow = Color3.fromRGB(255, 220, 50),
     White  = Color3.fromRGB(240, 240, 240),
     Black  = Color3.fromRGB(20, 20, 20),
+    Cyan   = Color3.fromRGB(0, 220, 255),
+    Orange = Color3.fromRGB(255, 140, 40),
+    Pink   = Color3.fromRGB(255, 100, 180),
 }
+
+local ColorOptions = {"Red", "Purple", "Green", "Blue", "Yellow", "White", "Black", "Cyan", "Orange", "Pink"}
 
 -- ============================================================
 --  UTILS
@@ -80,101 +92,69 @@ local function isAlive(plr)
     return hum and hum.Health > 0
 end
 
+local function getColor(name)
+    return ColorMap[name] or ColorMap.Purple
+end
+
 -- ============================================================
---  FOV CIRCLE (Drawing preferred, ScreenGui fallback)
+--  FOV (Drawing only – most reliable)
 -- ============================================================
 local FOV = {
-    Circle   = nil,
-    Angle    = 0,
-    PulseT   = 0,
-    UseDrawing = false,
+    Circle = nil,
+    Angle  = 0,
+    PulseT = 0,
 }
 
 local function createFOV()
-    if Drawing and Drawing.new then
-        FOV.UseDrawing = true
-        FOV.Circle = Drawing.new("Circle")
-        FOV.Circle.Thickness = 1.5
-        FOV.Circle.NumSides  = 64
-        FOV.Circle.Radius    = 120
-        FOV.Circle.Filled    = false
-        FOV.Circle.Visible   = false
-        FOV.Circle.Color     = ColorMap.Purple
-        FOV.Circle.Transparency = 1
-    else
-        -- simple ScreenGui ring fallback
-        local sg = Instance.new("ScreenGui")
-        sg.Name = "KetamineFOV"
-        sg.IgnoreGuiInset = true
-        sg.ResetOnSpawn = false
-        pcall(function() sg.Parent = (gethui and gethui()) or CoreGui end)
-        if not sg.Parent then sg.Parent = LocalPlayer:WaitForChild("PlayerGui") end
-
-        local ring = Instance.new("Frame")
-        ring.Name = "Ring"
-        ring.AnchorPoint = Vector2.new(0.5, 0.5)
-        ring.BackgroundTransparency = 1
-        ring.BorderSizePixel = 0
-        ring.Visible = false
-        ring.Parent = sg
-
-        local stroke = Instance.new("UIStroke")
-        stroke.Thickness = 1.5
-        stroke.Color = ColorMap.Purple
-        stroke.Parent = ring
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(1, 0)
-        corner.Parent = ring
-
-        FOV.Circle = ring
-        FOV.Stroke = stroke
-        FOV.SG = sg
+    if not Drawing or not Drawing.new then
+        warn("[ketamine] Drawing library not available – FOV will not show")
+        return
     end
+    FOV.Circle = Drawing.new("Circle")
+    FOV.Circle.Thickness = 1.6
+    FOV.Circle.NumSides  = 64
+    FOV.Circle.Radius    = 120
+    FOV.Circle.Filled    = false
+    FOV.Circle.Visible   = false
+    FOV.Circle.Color     = getColor("Purple")
+    FOV.Circle.Transparency = 1
+    FOV.Circle.ZIndex    = 2
 end
 createFOV()
 
 local function updateFOVVisual()
+    if not FOV.Circle then return end
+
     local size = safeNumber(Config.FOVSize, 120)
-    local col  = ColorMap[Config.FOVColor] or ColorMap.Purple
+    local col  = getColor(Config.FOVColor)
 
     if Config.RGBFOV then
-        local h = (tick() % 5) / 5
+        local h = (tick() % 4) / 4
         col = Color3.fromHSV(h, 1, 1)
     end
 
     if Config.PulseFOV then
-        FOV.PulseT = FOV.PulseT + 0.04
-        size = size + math.sin(FOV.PulseT) * (size * 0.12)
+        FOV.PulseT = FOV.PulseT + 0.045
+        size = size + math.sin(FOV.PulseT) * (size * 0.14)
     end
 
-    if FOV.UseDrawing then
-        local c = FOV.Circle
-        c.Visible = Config.FOVEnabled
-        c.Radius  = size
-        c.Color   = col
-        c.Position = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    local c = FOV.Circle
+    c.Visible   = Config.FOVEnabled
+    c.Radius    = size
+    c.Color     = col
+    c.Position  = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
 
-        if Config.DottedFOV then
-            c.NumSides = 24
-            c.Thickness = 2
-        else
-            c.NumSides = 64
-            c.Thickness = 1.5
-        end
-
-        if Config.MovingFOV and Config.DottedFOV then
-            FOV.Angle = FOV.Angle + 0.035
-        end
+    if Config.DottedFOV then
+        c.NumSides  = 20
+        c.Thickness = 2.4
     else
-        local r = FOV.Circle
-        r.Visible = Config.FOVEnabled
-        r.Size = UDim2.fromOffset(size * 2, size * 2)
-        r.Position = UDim2.fromScale(0.5, 0.5)
-        if FOV.Stroke then
-            FOV.Stroke.Color = col
-            FOV.Stroke.Thickness = Config.DottedFOV and 2.5 or 1.5
-        end
+        c.NumSides  = 64
+        c.Thickness = 1.6
+    end
+
+    if Config.MovingFOV and Config.DottedFOV then
+        FOV.Angle = FOV.Angle + 0.04
+        c.Radius = size + math.sin(FOV.Angle) * 3
     end
 end
 
@@ -191,7 +171,7 @@ local function getClosestInFOV()
             local part = getAimPart(plr.Character)
             if part then
                 local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
-                if onScreen then
+                if onScreen and screenPos.Z > 0 then
                     local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
                     if dist < closestDist then
                         closestDist = dist
@@ -208,7 +188,7 @@ end
 --  CAMLOCK + LOCK-ON LOGIC
 -- ============================================================
 local CurrentTarget = nil
-local LockActive    = false   -- true while button/tool is holding a target
+local LockActive    = false
 
 local function startLock()
     local target = getClosestInFOV()
@@ -224,34 +204,29 @@ local function stopLock()
 end
 
 RunService.RenderStepped:Connect(function()
-    -- FOV visual
     updateFOVVisual()
 
-    -- Camlock / active lock
     if (Config.Camlock or LockActive) and CurrentTarget and isAlive(CurrentTarget) then
         local part = getAimPart(CurrentTarget.Character)
         if part then
-            local pred = safeNumber(Config.Prediction, 0.12)
+            local pred   = safeNumber(Config.Prediction, 0.12)
             local smooth = safeNumber(Config.Smoothing, 0.15)
-
             local velocity = Vector3.zero
             local root = CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
             if root then
                 velocity = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
             end
-
             local predictedPos = part.Position + velocity * pred
             local cf = CFrame.new(Camera.CFrame.Position, predictedPos)
             Camera.CFrame = Camera.CFrame:Lerp(cf, math.clamp(1 - smooth, 0.05, 1))
         end
     elseif Config.Camlock and not LockActive then
-        -- pure camlock always tracks closest in FOV
         local t = getClosestInFOV()
         if t then
             CurrentTarget = t
             local part = getAimPart(t.Character)
             if part then
-                local pred = safeNumber(Config.Prediction, 0.12)
+                local pred   = safeNumber(Config.Prediction, 0.12)
                 local smooth = safeNumber(Config.Smoothing, 0.15)
                 local velocity = Vector3.zero
                 local root = t.Character:FindFirstChild("HumanoidRootPart")
@@ -277,6 +252,7 @@ local function createLockButton()
     LockBtnGui = Instance.new("ScreenGui")
     LockBtnGui.Name = "KetamineLockBtn"
     LockBtnGui.ResetOnSpawn = false
+    LockBtnGui.IgnoreGuiInset = true
     LockBtnGui.DisplayOrder = 999998
     pcall(function() LockBtnGui.Parent = (gethui and gethui()) or CoreGui end)
     if not LockBtnGui.Parent then LockBtnGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
@@ -303,7 +279,6 @@ local function createLockButton()
     LockBtnStroke.Thickness = 1.6
     LockBtnStroke.Parent = LockBtn
 
-    -- drag
     local dragging, dragStart, startPos
     LockBtn.InputBegan:Connect(function(input)
         if Config.LockButtonLocked then return end
@@ -329,7 +304,6 @@ local function createLockButton()
         end
     end)
 
-    -- click = toggle lock
     LockBtn.MouseButton1Click:Connect(function()
         if LockActive then
             stopLock()
@@ -350,9 +324,7 @@ local function setLockButtonVisible(state)
         createLockButton()
         LockBtnGui.Enabled = true
     else
-        if LockBtnGui then
-            LockBtnGui.Enabled = false
-        end
+        if LockBtnGui then LockBtnGui.Enabled = false end
         stopLock()
     end
 end
@@ -370,11 +342,7 @@ local function createLockTool()
     LockTool.CanBeDropped = false
 
     LockTool.Activated:Connect(function()
-        if LockActive then
-            stopLock()
-        else
-            startLock()
-        end
+        if LockActive then stopLock() else startLock() end
     end)
 
     local function give()
@@ -410,92 +378,135 @@ local function removeLockTool()
 end
 
 -- ============================================================
---  ESP SYSTEM (Box / HeadDot / Tracer / Skeleton – basic)
+--  ESP SYSTEM (Drawing for accuracy)
 -- ============================================================
-local EspFolder = Instance.new("ScreenGui")
-EspFolder.Name = "KetamineESP"
-EspFolder.ResetOnSpawn = false
-EspFolder.DisplayOrder = 999990
-pcall(function() EspFolder.Parent = (gethui and gethui()) or CoreGui end)
-if not EspFolder.Parent then EspFolder.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+local HasDrawing = Drawing and Drawing.new
 
-local EspObjects = {} -- [player] = { box, head, tracer ... }
+local EspData = {} -- [player] = { box, head, tracer, skeleton lines }
 
 local function clearESP(plr)
-    if EspObjects[plr] then
-        for _, obj in pairs(EspObjects[plr]) do
-            if typeof(obj) == "Instance" then obj:Destroy()
-            elseif obj.Remove then obj:Remove() end
+    local d = EspData[plr]
+    if not d then return end
+    for _, obj in pairs(d) do
+        if typeof(obj) == "table" then
+            for _, line in pairs(obj) do
+                if line and line.Remove then line:Remove() end
+            end
+        elseif obj and obj.Remove then
+            obj:Remove()
+        elseif typeof(obj) == "Instance" then
+            obj:Destroy()
         end
-        EspObjects[plr] = nil
     end
+    EspData[plr] = nil
 end
 
 local function createESPFor(plr)
-    if plr == LocalPlayer or EspObjects[plr] then return end
+    if plr == LocalPlayer or EspData[plr] then return end
+    if not HasDrawing then return end
+
     local data = {}
 
-    -- Box
-    local box = Instance.new("Frame")
-    box.Name = "Box"
-    box.BackgroundTransparency = 1
-    box.BorderSizePixel = 0
-    box.Visible = false
-    box.Parent = EspFolder
-    local stroke = Instance.new("UIStroke")
-    stroke.Thickness = 1.2
-    stroke.Color = Color3.fromRGB(180, 0, 255)
-    stroke.Parent = box
-    data.Box = box
-    data.BoxStroke = stroke
+    -- Box (4 lines)
+    data.Box = {
+        Top    = Drawing.new("Line"),
+        Bottom = Drawing.new("Line"),
+        Left   = Drawing.new("Line"),
+        Right  = Drawing.new("Line"),
+    }
+    for _, line in pairs(data.Box) do
+        line.Thickness = 1.4
+        line.Color = getColor("Purple")
+        line.Visible = false
+        line.ZIndex = 1
+    end
 
     -- HeadDot
-    local dot = Instance.new("Frame")
-    dot.Name = "HeadDot"
-    dot.Size = UDim2.fromOffset(6, 6)
-    dot.AnchorPoint = Vector2.new(0.5, 0.5)
-    dot.BackgroundColor3 = Color3.fromRGB(180, 0, 255)
-    dot.BorderSizePixel = 0
-    dot.Visible = false
-    dot.Parent = EspFolder
-    local dc = Instance.new("UICorner")
-    dc.CornerRadius = UDim.new(1, 0)
-    dc.Parent = dot
-    data.HeadDot = dot
+    data.HeadDot = Drawing.new("Circle")
+    data.HeadDot.Thickness = 1
+    data.HeadDot.NumSides = 12
+    data.HeadDot.Radius = 3
+    data.HeadDot.Filled = true
+    data.HeadDot.Visible = false
+    data.HeadDot.Color = getColor("Purple")
+    data.HeadDot.ZIndex = 2
 
-    -- Tracer (simple line from bottom center to feet)
-    local tracer = Instance.new("Frame")
-    tracer.Name = "Tracer"
-    tracer.AnchorPoint = Vector2.new(0.5, 1)
-    tracer.BackgroundColor3 = Color3.fromRGB(180, 0, 255)
-    tracer.BorderSizePixel = 0
-    tracer.Visible = false
-    tracer.Parent = EspFolder
-    data.Tracer = tracer
+    -- Tracer
+    data.Tracer = Drawing.new("Line")
+    data.Tracer.Thickness = 1.3
+    data.Tracer.Visible = false
+    data.Tracer.Color = getColor("Purple")
+    data.Tracer.ZIndex = 1
 
-    EspObjects[plr] = data
+    -- Skeleton lines
+    data.Skeleton = {}
+
+    EspData[plr] = data
 end
 
 Players.PlayerAdded:Connect(createESPFor)
 Players.PlayerRemoving:Connect(clearESP)
 for _, p in ipairs(Players:GetPlayers()) do createESPFor(p) end
 
-RunService.RenderStepped:Connect(function()
-    if not Config.MasterESP then
-        for _, data in pairs(EspObjects) do
-            if data.Box then data.Box.Visible = false end
-            if data.HeadDot then data.HeadDot.Visible = false end
-            if data.Tracer then data.Tracer.Visible = false end
+-- Skeleton bone pairs (R15 + R6 fallback)
+local function getSkeletonPairs(char)
+    local pairs = {}
+    local function add(a, b)
+        local p1 = char:FindFirstChild(a)
+        local p2 = char:FindFirstChild(b)
+        if p1 and p2 then
+            table.insert(pairs, {p1, p2})
         end
-        return
     end
 
+    -- R15
+    add("Head", "UpperTorso")
+    add("UpperTorso", "LowerTorso")
+    add("UpperTorso", "LeftUpperArm")
+    add("LeftUpperArm", "LeftLowerArm")
+    add("LeftLowerArm", "LeftHand")
+    add("UpperTorso", "RightUpperArm")
+    add("RightUpperArm", "RightLowerArm")
+    add("RightLowerArm", "RightHand")
+    add("LowerTorso", "LeftUpperLeg")
+    add("LeftUpperLeg", "LeftLowerLeg")
+    add("LeftLowerLeg", "LeftFoot")
+    add("LowerTorso", "RightUpperLeg")
+    add("RightUpperLeg", "RightLowerLeg")
+    add("RightLowerLeg", "RightFoot")
+
+    -- R6 fallback
+    if #pairs == 0 then
+        add("Head", "Torso")
+        add("Torso", "Left Arm")
+        add("Torso", "Right Arm")
+        add("Torso", "Left Leg")
+        add("Torso", "Right Leg")
+    end
+
+    return pairs
+end
+
+local function worldToScreen(pos)
+    local v, onScreen = Camera:WorldToViewportPoint(pos)
+    return Vector2.new(v.X, v.Y), onScreen and v.Z > 0
+end
+
+RunService.RenderStepped:Connect(function()
+    if not HasDrawing then return end
+
+    local master = Config.MasterESP
     local vp = Camera.ViewportSize
-    for plr, data in pairs(EspObjects) do
-        if not isAlive(plr) then
-            data.Box.Visible = false
+    local screenCenter = Vector2.new(vp.X / 2, vp.Y)
+
+    for plr, data in pairs(EspData) do
+        if not isAlive(plr) or not master then
+            for _, line in pairs(data.Box) do line.Visible = false end
             data.HeadDot.Visible = false
             data.Tracer.Visible = false
+            for _, line in pairs(data.Skeleton) do
+                if line then line.Visible = false end
+            end
             continue
         end
 
@@ -504,32 +515,42 @@ RunService.RenderStepped:Connect(function()
         local head = char:FindFirstChild("Head")
         if not hrp then continue end
 
-        local rootPos, onScreen = Camera:WorldToViewportPoint(hrp.Position)
-        if not onScreen then
-            data.Box.Visible = false
-            data.HeadDot.Visible = false
-            data.Tracer.Visible = false
-            continue
-        end
-
-        -- Box
+        -- ========== BOX ==========
         if Config.BoxESP then
-            local top = Camera:WorldToViewportPoint(hrp.Position + Vector3.new(0, 2.6, 0))
-            local bot = Camera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.1, 0))
-            local h = math.abs(top.Y - bot.Y)
-            local w = h * 0.65
-            data.Box.Size = UDim2.fromOffset(w, h)
-            data.Box.Position = UDim2.fromOffset(rootPos.X - w/2, top.Y)
-            data.Box.Visible = true
+            local headPos = head and head.Position or (hrp.Position + Vector3.new(0, 1.5, 0))
+            local footPos = hrp.Position - Vector3.new(0, 3.0, 0)
+
+            local topScreen, topOn = worldToScreen(headPos + Vector3.new(0, 0.7, 0))
+            local botScreen, botOn = worldToScreen(footPos)
+
+            if topOn and botOn then
+                local height = math.abs(topScreen.Y - botScreen.Y)
+                local width  = height * 0.55
+                local cx = (topScreen.X + botScreen.X) / 2
+
+                local tl = Vector2.new(cx - width/2, topScreen.Y)
+                local tr = Vector2.new(cx + width/2, topScreen.Y)
+                local bl = Vector2.new(cx - width/2, botScreen.Y)
+                local br = Vector2.new(cx + width/2, botScreen.Y)
+
+                local col = getColor(Config.BoxColor)
+                data.Box.Top.From    = tl; data.Box.Top.To    = tr; data.Box.Top.Color    = col; data.Box.Top.Visible = true
+                data.Box.Bottom.From = bl; data.Box.Bottom.To = br; data.Box.Bottom.Color = col; data.Box.Bottom.Visible = true
+                data.Box.Left.From   = tl; data.Box.Left.To   = bl; data.Box.Left.Color   = col; data.Box.Left.Visible = true
+                data.Box.Right.From  = tr; data.Box.Right.To  = br; data.Box.Right.Color  = col; data.Box.Right.Visible = true
+            else
+                for _, line in pairs(data.Box) do line.Visible = false end
+            end
         else
-            data.Box.Visible = false
+            for _, line in pairs(data.Box) do line.Visible = false end
         end
 
-        -- HeadDot
+        -- ========== HEADDOT ==========
         if Config.HeadDotESP and head then
-            local hp, on = Camera:WorldToViewportPoint(head.Position)
+            local hp, on = worldToScreen(head.Position)
             if on then
-                data.HeadDot.Position = UDim2.fromOffset(hp.X, hp.Y)
+                data.HeadDot.Position = hp
+                data.HeadDot.Color = getColor(Config.HeadDotColor)
                 data.HeadDot.Visible = true
             else
                 data.HeadDot.Visible = false
@@ -538,27 +559,60 @@ RunService.RenderStepped:Connect(function()
             data.HeadDot.Visible = false
         end
 
-        -- Tracer
+        -- ========== TRACER ==========
         if Config.TracerESP then
-            local feet = Camera:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3, 0))
-            local from = Vector2.new(vp.X / 2, vp.Y)
-            local to   = Vector2.new(feet.X, feet.Y)
-            local dist = (to - from).Magnitude
-            local mid  = from:Lerp(to, 0.5)
-            local angle = math.atan2(to.Y - from.Y, to.X - from.X)
-
-            data.Tracer.Size = UDim2.fromOffset(dist, 1.4)
-            data.Tracer.Position = UDim2.fromOffset(mid.X, mid.Y)
-            data.Tracer.Rotation = math.deg(angle)
-            data.Tracer.Visible = true
+            local footScreen, on = worldToScreen(hrp.Position - Vector3.new(0, 3, 0))
+            if on then
+                data.Tracer.From = screenCenter
+                data.Tracer.To   = footScreen
+                data.Tracer.Color = getColor(Config.TracerColor)
+                data.Tracer.Visible = true
+            else
+                data.Tracer.Visible = false
+            end
         else
             data.Tracer.Visible = false
+        end
+
+        -- ========== SKELETON ==========
+        if Config.SkeletonESP then
+            local bonePairs = getSkeletonPairs(char)
+            local col = getColor(Config.SkeletonColor)
+
+            while #data.Skeleton < #bonePairs do
+                local line = Drawing.new("Line")
+                line.Thickness = 1.3
+                line.Visible = false
+                line.ZIndex = 1
+                table.insert(data.Skeleton, line)
+            end
+
+            for i, pair in ipairs(bonePairs) do
+                local line = data.Skeleton[i]
+                local p1, on1 = worldToScreen(pair[1].Position)
+                local p2, on2 = worldToScreen(pair[2].Position)
+                if on1 and on2 then
+                    line.From = p1
+                    line.To   = p2
+                    line.Color = col
+                    line.Visible = true
+                else
+                    line.Visible = false
+                end
+            end
+            for i = #bonePairs + 1, #data.Skeleton do
+                data.Skeleton[i].Visible = false
+            end
+        else
+            for _, line in pairs(data.Skeleton) do
+                if line then line.Visible = false end
+            end
         end
     end
 end)
 
 -- ============================================================
---  CONFIG SAVE / LOAD (workspace folder)
+--  CONFIG SAVE / LOAD
 -- ============================================================
 local CONFIG_FOLDER = "ketamine_configs"
 
@@ -585,13 +639,13 @@ local function listConfigs()
 end
 
 local function saveConfig(name)
-    if not name or name == "" then return false, "empty name" end
+    if not name or name == "" then return false end
     ensureFolder()
     local path = CONFIG_FOLDER .. "/" .. name .. ".json"
-    local ok, err = pcall(function()
+    local ok = pcall(function()
         writefile(path, HttpService:JSONEncode(Config))
     end)
-    return ok, err
+    return ok
 end
 
 local function loadConfig(name)
@@ -605,7 +659,6 @@ local function loadConfig(name)
         for k, v in pairs(data) do
             if Config[k] ~= nil then Config[k] = v end
         end
-        -- apply visual side-effects
         setLockButtonVisible(Config.ShowLockButton)
         if Config.SpawnLockTool then createLockTool() else removeLockTool() end
         return true
@@ -632,7 +685,6 @@ local Window = Library:CreateWindow({
     ConfigFolder = "KetaminePrivate_Configs"
 })
 
--- size it down a little
 do
     local main = Window.MainFrame
     main.Size = UDim2.new(0, 640, 0, 540)
@@ -655,13 +707,7 @@ end
 --  TAB 1 – AIMING
 -- ============================================================
 local AimTab = Window:CreateTab("Aiming")
-
-local AimSub = AimTab:CreateSubTab({
-    IconText = "◎",
-    ActiveSize = 22,
-    InactiveSize = 18
-})
-
+local AimSub = AimTab:CreateSubTab({ IconText = "◎", ActiveSize = 22, InactiveSize = 18 })
 local AimCard = AimSub:CreateCard("Left", "Aiming", 380)
 
 AimCard:AddToggle({
@@ -677,18 +723,14 @@ AimCard:AddInput({
     Name = "Smoothing",
     Placeholder = "0.15",
     Default = "0.15",
-    Callback = function(text)
-        Config.Smoothing = text
-    end
+    Callback = function(text) Config.Smoothing = text end
 })
 
 AimCard:AddInput({
     Name = "Prediction",
     Placeholder = "0.12",
     Default = "0.12",
-    Callback = function(text)
-        Config.Prediction = text
-    end
+    Callback = function(text) Config.Prediction = text end
 })
 
 AimCard:AddDropdown({
@@ -696,9 +738,7 @@ AimCard:AddDropdown({
     Default = "Head",
     Options = {"Head", "UpperTorso", "LowerTorso"},
     ZIndex = 30,
-    Callback = function(sel)
-        Config.Aimpart = sel
-    end
+    Callback = function(sel) Config.Aimpart = sel end
 })
 
 AimCard:AddToggle({
@@ -713,9 +753,7 @@ AimCard:AddToggle({
 AimCard:AddToggle({
     Name = "Lock Button Position",
     Default = false,
-    Callback = function(state)
-        Config.LockButtonLocked = state
-    end
+    Callback = function(state) Config.LockButtonLocked = state end
 })
 
 AimCard:AddToggle({
@@ -731,15 +769,9 @@ AimCard:AddToggle({
 --  TAB 2 – VISUALS
 -- ============================================================
 local VisTab = Window:CreateTab("Visuals")
+local VisSub = VisTab:CreateSubTab({ IconText = "👁", ActiveSize = 22, InactiveSize = 18 })
 
-local VisSub = VisTab:CreateSubTab({
-    IconText = "👁",
-    ActiveSize = 22,
-    InactiveSize = 18
-})
-
--- ESP card
-local EspCard = VisSub:CreateCard("Left", "ESP", 300)
+local EspCard = VisSub:CreateCard("Left", "ESP", 420)
 
 EspCard:AddToggle({
     Name = "Master ESP",
@@ -767,48 +799,70 @@ EspCard:AddToggle({
     Callback = function(state) Config.BoxESP = state end
 })
 
--- FOV card
-local FovCard = VisSub:CreateCard("Right", "FOV Settings", 360)
+EspCard:AddDropdown({
+    Name = "Box Color",
+    Default = "Purple",
+    Options = ColorOptions,
+    ZIndex = 28,
+    Callback = function(sel) Config.BoxColor = sel end
+})
+EspCard:AddDropdown({
+    Name = "HeadDot Color",
+    Default = "Purple",
+    Options = ColorOptions,
+    ZIndex = 27,
+    Callback = function(sel) Config.HeadDotColor = sel end
+})
+EspCard:AddDropdown({
+    Name = "Tracer Color",
+    Default = "Purple",
+    Options = ColorOptions,
+    ZIndex = 26,
+    Callback = function(sel) Config.TracerColor = sel end
+})
+EspCard:AddDropdown({
+    Name = "Skeleton Color",
+    Default = "Purple",
+    Options = ColorOptions,
+    ZIndex = 25,
+    Callback = function(sel) Config.SkeletonColor = sel end
+})
+
+local FovCard = VisSub:CreateCard("Right", "FOV Settings", 380)
 
 FovCard:AddToggle({
     Name = "FOV Toggle",
     Default = false,
     Callback = function(state) Config.FOVEnabled = state end
 })
-
 FovCard:AddInput({
     Name = "FOV Size",
     Placeholder = "120",
     Default = "120",
     Callback = function(text) Config.FOVSize = text end
 })
-
 FovCard:AddToggle({
     Name = "Dotted FOV",
     Default = false,
     Callback = function(state) Config.DottedFOV = state end
 })
-
 FovCard:AddToggle({
     Name = "Moving FOV",
     Default = false,
     Callback = function(state) Config.MovingFOV = state end
 })
-
 FovCard:AddToggle({
     Name = "RGB FOV",
     Default = false,
     Callback = function(state) Config.RGBFOV = state end
 })
-
 FovCard:AddDropdown({
     Name = "FOV Color",
     Default = "Purple",
-    Options = {"Red", "Purple", "Green", "Blue", "Yellow", "White", "Black"},
-    ZIndex = 25,
+    Options = ColorOptions,
+    ZIndex = 24,
     Callback = function(sel) Config.FOVColor = sel end
 })
-
 FovCard:AddToggle({
     Name = "Pulse FOV",
     Default = false,
@@ -819,36 +873,23 @@ FovCard:AddToggle({
 --  TAB 3 – CONFIG
 -- ============================================================
 local CfgTab = Window:CreateTab("Config")
-
-local CfgSub = CfgTab:CreateSubTab({
-    IconText = "⚙",
-    ActiveSize = 22,
-    InactiveSize = 18
-})
-
+local CfgSub = CfgTab:CreateSubTab({ IconText = "⚙", ActiveSize = 22, InactiveSize = 18 })
 local CfgCard = CfgSub:CreateCard("Left", "Configs", 340)
 
 local currentCfgName = "default"
-local cfgDropdown = nil
 
 CfgCard:AddInput({
     Name = "Config Name",
     Placeholder = "myconfig",
     Default = "default",
-    Callback = function(text)
-        currentCfgName = text
-    end
+    Callback = function(text) currentCfgName = text end
 })
 
 CfgCard:AddButton({
     Name = "Save Config",
     Callback = function()
         local ok = saveConfig(currentCfgName)
-        if ok then
-            print("[ketamine] saved:", currentCfgName)
-        else
-            print("[ketamine] save failed")
-        end
+        print(ok and ("[ketamine] saved: " .. currentCfgName) or "[ketamine] save failed")
     end
 })
 
@@ -868,11 +909,10 @@ CfgCard:AddButton({
     end
 })
 
--- initial list
 local existing = listConfigs()
 if #existing == 0 then existing = {"default"} end
 
-cfgDropdown = CfgCard:AddDropdown({
+CfgCard:AddDropdown({
     Name = "Configs",
     Default = existing[1] or "default",
     Options = existing,
@@ -888,12 +928,7 @@ cfgDropdown = CfgCard:AddDropdown({
 --  TAB 4 – PLAYERLIST
 -- ============================================================
 local PlrTab = Window:CreateTab("Playerlist")
-
-local PlrSub = PlrTab:CreateSubTab({
-    IconText = "☰",
-    ActiveSize = 22,
-    InactiveSize = 18
-})
+local PlrSub = PlrTab:CreateSubTab({ IconText = "☰", ActiveSize = 22, InactiveSize = 18 })
 
 PlrSub:CreatePlayerList("Left", {
     Title = "Players",
@@ -931,10 +966,9 @@ PlrSub:CreatePlayerList("Left", {
             name = "Target ESP",
             default = false,
             callback = function(plr, state)
-                if state then
-                    if EspObjects[plr] and EspObjects[plr].BoxStroke then
-                        EspObjects[plr].BoxStroke.Color = Color3.fromRGB(180, 0, 255)
-                        EspObjects[plr].Box.Visible = true
+                if state and EspData[plr] and EspData[plr].Box then
+                    for _, line in pairs(EspData[plr].Box) do
+                        line.Color = getColor("Purple")
                     end
                 end
             end
@@ -943,3 +977,6 @@ PlrSub:CreatePlayerList("Left", {
 })
 
 print("[ketamine (private)] loaded")
+if not HasDrawing then
+    warn("[ketamine] Drawing library missing – FOV & ESP will not work. Use an executor that supports Drawing.")
+end
